@@ -36,17 +36,17 @@ src/
   slack_alert.py        Slack webhook integration
   drift.py              Rolling-average drift detection
   deepeval_adapter.py   DeepEval integration (custom metrics, dataset conversion)
-test_email_classifier.py  DeepEval pytest tests — assert_test() on every golden
+test_email_classifier.py  DeepEval pytest tests - assert_test() on every golden
 conftest.py             Pytest config with DeepEval hyperparameter logging
-run_eval.py             CLI entry point — orchestrates the full pipeline
+run_eval.py             CLI entry point - orchestrates the full pipeline
 streamlit_app.py        Dashboard for browsing runs and comparisons
 ```
 
 The system has two evaluation layers that work together:
 
-1. **DeepEval layer** (`test_email_classifier.py`): Pytest-style unit tests using `assert_test()` with custom metrics. Runs via `deepeval test run` in CI. Fails individual test cases — great for per-case visibility.
+1. **DeepEval layer** (`test_email_classifier.py`): Pytest-style unit tests using `assert_test()` with custom metrics. Runs via `deepeval test run` in CI. Fails individual test cases - great for per-case visibility.
 
-2. **Custom pipeline** (`run_eval.py`): Run-to-run comparison, drift detection, HTML reports, and Slack alerts. DeepEval doesn't do historical diff analysis — this is what makes our system production-grade.
+2. **Custom pipeline** (`run_eval.py`): Run-to-run comparison, drift detection, HTML reports, and Slack alerts. DeepEval doesn't do historical diff analysis - this is what makes our system production-grade.
 
 ## Quick Start
 
@@ -84,7 +84,7 @@ python tests/test_e2e.py                                   # 79 end-to-end asser
 Edit `golden_dataset/dataset_v1.json`. Each case needs:
 
 - `id`: Stable identifier (e.g., `bil_013`). Never reuse deleted IDs.
-- `input_email`: The raw email text. Write realistic content — don't generate with an LLM.
+- `input_email`: The raw email text. Write realistic content - don't generate with an LLM.
 - `expected_category`: One of `billing`, `technical`, `account`, `general`.
 - `expected_summary`: The ideal one-sentence summary. This is ground truth.
 - `difficulty`: One of `easy`, `medium`, `hard`, `edge_case`.
@@ -134,7 +134,7 @@ Notes:
   default (`--max-concurrency`). 100 cases take a few minutes.
 - Baselines are kept **per model**: Gemini runs are never compared with
   mock runs.
-- On the free tier Google may use your prompts to improve its products —
+- On the free tier Google may use your prompts to improve its products -
   fine for this synthetic dataset, not for real customer emails.
 - DeepEval can use Gemini too: `EVAL_PROVIDER=gemini deepeval test run
   test_email_classifier.py`.
@@ -169,10 +169,10 @@ the dataset or the code:
 DeepEval gives us pytest-style test assertions, per-case pass/fail visibility, and a battle-tested CI/CD runner. But it doesn't do run-to-run comparison, historical drift detection, or custom HTML diff reports. Our custom pipeline fills those gaps. The two layers complement each other: DeepEval catches regressions at the test-case level, our pipeline catches them at the aggregate level across runs.
 
 **Why custom DeepEval metrics instead of built-in G-Eval?**
-G-Eval requires an API key and costs money per eval. Our custom `CategoryCorrectnessMetric` is deterministic and free — ideal for CI that runs on every PR. When `GEMINI_API_KEY` is set, the system can use G-Eval with Gemini as the judge for deeper scoring. The adapter (`src/deepeval_adapter.py`) makes both modes seamless.
+G-Eval requires an API key and costs money per eval. Our custom `CategoryCorrectnessMetric` is deterministic and free - ideal for CI that runs on every PR. When `GEMINI_API_KEY` is set, the system can use G-Eval with Gemini as the judge for deeper scoring. The adapter (`src/deepeval_adapter.py`) makes both modes seamless.
 
 **Why hand-curated test cases, not LLM-generated?**
-Evaluation quality is bounded by data quality. LLM-generated test cases inherit the biases and failure modes of the generator — they can't test for blind spots they share. The dataset grows organically from real failures.
+Evaluation quality is bounded by data quality. LLM-generated test cases inherit the biases and failure modes of the generator - they can't test for blind spots they share. The dataset grows organically from real failures.
 
 **Why track drift separately from per-run regressions?**
 A prompt can pass every individual eval but still degrade slowly. If accuracy drops 0.5% across 10 runs, no single run triggers an alert. The drift detector watches the rolling average and catches cumulative degradation that per-run checks miss.
