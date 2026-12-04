@@ -24,6 +24,7 @@ Environment:
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import logging
 import sys
@@ -80,14 +81,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--warn-threshold",
         type=float,
-        default=0.02,
-        help="Accuracy drop %% to trigger warning (default: 2%%)",
+        default=float(os.getenv("EVAL_WARN_THRESHOLD", "0.02")),
+        help="Accuracy drop to trigger WARNING (default: $EVAL_WARN_THRESHOLD or 0.02)",
     )
     p.add_argument(
         "--critical-threshold",
         type=float,
-        default=0.04,
-        help="Accuracy drop %% to trigger critical (default: 4%%)",
+        default=float(os.getenv("EVAL_CRITICAL_THRESHOLD", "0.04")),
+        help="Accuracy drop to trigger CRITICAL (default: $EVAL_CRITICAL_THRESHOLD or 0.04)",
     )
     p.add_argument(
         "--report-url",

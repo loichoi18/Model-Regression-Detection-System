@@ -6,10 +6,16 @@ on:
       - 'prompts/**'
       - 'golden_dataset/**'
       - 'src/**'
+      - 'tests/**'
+      - 'run_eval.py'
+      - 'test_email_classifier.py'
+      - 'requirements.txt'
+      - 'requirements-dev.txt'
+      - '.github/workflows/eval.yml'
   workflow_dispatch:
     inputs:
       prompt_version:
-        description: 'Prompt version to evaluate'
+        description: 'Prompt version to evaluate (e.g. v3)'
         required: true
         default: 'v1'
 
@@ -22,10 +28,17 @@ jobs:
     name: Run Model Evaluation
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+      # Job-level so the Slack step's `if:` can see whether it is set.
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history so the PR base commit exists for `git diff`.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,73 +47,81 @@ jobs:
           cache: 'pip'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
+      # Untrusted values (PR file names, dispatch inputs) are passed through
+      # environment variables and validated — never pasted into the script
+      # with ${{ }}, which would let a file named `prompts/$(cmd).yaml` run
+      # commands on the runner.
       - name: Detect changed prompt version
         id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ inputs.prompt_version }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ inputs.prompt_version }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$DISPATCH_VERSION"
           else
-            CHANGED=$(git diff --name-only ${{ github.event.pull_request.base.sha }} HEAD -- prompts/)
-            if [ -n "$CHANGED" ]; then
-              VERSION=$(echo "$CHANGED" | sort -r | head -1 | sed 's/prompts\///' | sed 's/\.yaml//')
-              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-            else
-              echo "version=v1" >> "$GITHUB_OUTPUT"
-            fi
+            VERSION=$(git diff --name-only "$BASE_SHA" HEAD -- 'prompts/' \
+              | grep -E '^prompts/v[0-9]+\.yaml$' \
+              | sed -E 's#^prompts/(v[0-9]+)\.yaml$#\1#' \
+              | sort -V | tail -1 || true)
+            VERSION="${VERSION:-v1}"
           fi
+          if ! [[ "$VERSION" =~ ^v[0-9]+$ ]]; then
+            echo "::error::Invalid prompt version: must match ^v[0-9]+$"
+            exit 1
+          fi
+          if [ ! -f "prompts/${VERSION}.yaml" ]; then
+            echo "::error::prompts/${VERSION}.yaml does not exist"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # ── Stage 1: DeepEval Unit Tests ──────────────────────────────
-      # Runs pytest-style assertions on every test case using DeepEval.
-      # This is the merge gate — fails fast on category mismatches.
+      - name: Unit and end-to-end tests
+        shell: bash
+        run: |
+          python -m pytest tests/test_security_and_baseline.py -q
+          python tests/test_e2e.py
 
-      - name: Run DeepEval unit tests (baseline)
+      # ── Stage 1: DeepEval per-case tests ──────────────────────────
+      - name: Run DeepEval unit tests (baseline v1, informational)
+        shell: bash
         env:
           EVAL_PROMPT_VERSION: v1
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CONFIDENT_API_KEY: ${{ secrets.CONFIDENT_API_KEY }}
-        run: |
-          deepeval test run test_email_classifier.py \
-            --verbose \
-            2>&1 | tee deepeval_baseline.txt
+        run: deepeval test run test_email_classifier.py --verbose 2>&1 | tee deepeval_baseline.txt
         continue-on-error: true
 
       - name: Run DeepEval unit tests (new prompt)
         id: deepeval
+        shell: bash   # bash -eo pipefail: a test failure is not masked by tee
         env:
           EVAL_PROMPT_VERSION: ${{ steps.detect.outputs.version }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CONFIDENT_API_KEY: ${{ secrets.CONFIDENT_API_KEY }}
-        run: |
-          deepeval test run test_email_classifier.py \
-            --verbose \
-            2>&1 | tee deepeval_new.txt
+        run: deepeval test run test_email_classifier.py --verbose 2>&1 | tee deepeval_new.txt
+        continue-on-error: true
 
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-
-      # ── Stage 2: Custom Pipeline (Diff + Drift + Reporting) ───────
-      # DeepEval doesn't do run-to-run comparison or drift detection.
-      # Our custom pipeline handles historical analysis.
-
+      # ── Stage 2: Diff + drift + report against the approved v1 baseline ──
       - name: Run regression analysis pipeline
         id: pipeline
+        shell: bash
+        env:
+          PROMPT_VERSION: ${{ steps.detect.outputs.version }}
         run: |
           python run_eval.py --prompt v1 --no-slack --db runs/ci_eval.db
-
           python run_eval.py \
-            --prompt ${{ steps.detect.outputs.version }} \
-            --ci \
+            --prompt "$PROMPT_VERSION" \
+            --ci --no-slack \
             --db runs/ci_eval.db \
             --warn-threshold 0.03 \
             --critical-threshold 0.08 \
             2>&1 | tee pipeline_output.txt
+        continue-on-error: true
 
-          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
-
-      # ── Stage 3: Artifacts & PR Comment ───────────────────────────
-
+      # ── Stage 3: Artifacts, PR comment, gate, Slack ────────────────
       - name: Upload reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: eval-reports
@@ -108,44 +129,45 @@ jobs:
             reports/*.html
             deepeval_baseline.txt
             deepeval_new.txt
+            pipeline_output.txt
           retention-days: 30
+          if-no-files-found: warn
 
       - name: Comment on PR
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
+        # Fork PRs get a read-only token; don't fail the run over a comment.
+        continue-on-error: true
         uses: actions/github-script@v7
+        env:
+          PROMPT_VERSION: ${{ steps.detect.outputs.version }}
+          PIPELINE_OUTCOME: ${{ steps.pipeline.outcome }}
+          DEEPEVAL_OUTCOME: ${{ steps.deepeval.outcome }}
         with:
           script: |
             const fs = require('fs');
+            const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 
-            const pipelineOutput = fs.readFileSync('pipeline_output.txt', 'utf8');
-            let deepevalOutput = '';
-            try {
-              deepevalOutput = fs.readFileSync('deepeval_new.txt', 'utf8');
-            } catch {}
-
-            const pipelineCode = '${{ steps.pipeline.outputs.exit_code }}';
-            const status = pipelineCode === '0' ? '✅ PASSED' : '🚨 FAILED';
-
-            const lines = pipelineOutput.split('\n');
-            const summaryBlock = lines.slice(-8).join('\n');
-
-            const deepevalPassed = (deepevalOutput.match(/PASSED/g) || []).length;
-            const deepevalFailed = (deepevalOutput.match(/FAILED/g) || []).length;
+            const pipelineOutput = read('pipeline_output.txt');
+            const deepevalOutput = read('deepeval_new.txt');
+            const ok = process.env.PIPELINE_OUTCOME === 'success' && process.env.DEEPEVAL_OUTCOME === 'success';
+            const status = ok ? '✅ PASSED' : '🚨 FAILED';
+            const summaryBlock = pipelineOutput.split('\n').slice(-8).join('\n').replace(/```/g, "'''");
+            const passRate = (deepevalOutput.match(/Pass Rate:[^\n]*/) || ['(no DeepEval summary)'])[0];
 
             const body = [
               `## Model Eval ${status}`,
               '',
-              `### DeepEval Unit Tests`,
-              `✅ ${deepevalPassed} passed | ❌ ${deepevalFailed} failed`,
+              `### DeepEval per-case tests (${process.env.DEEPEVAL_OUTCOME})`,
+              passRate,
               '',
-              '### Regression Analysis',
+              `### Regression analysis (${process.env.PIPELINE_OUTCOME})`,
               '```',
               summaryBlock,
               '```',
               '',
               '📊 Full reports attached as artifacts.',
               '',
-              `_Prompt: \`${{ steps.detect.outputs.version }}\` | Actor: ${context.actor}_`,
+              `_Prompt: \`${process.env.PROMPT_VERSION}\` | Actor: ${context.actor}_`,
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({
@@ -153,33 +175,17 @@ jobs:
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-
-            const botComment = comments.find(c =>
-              c.body.includes('Model Eval') && c.user.type === 'Bot'
-            );
-
-            const params = {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body,
-            };
-
+            const botComment = comments.find(c => c.body.includes('Model Eval') && c.user.type === 'Bot');
+            const params = { owner: context.repo.owner, repo: context.repo.repo, body };
             if (botComment) {
               await github.rest.issues.updateComment({ ...params, comment_id: botComment.id });
             } else {
               await github.rest.issues.createComment({ ...params, issue_number: context.issue.number });
             }
 
-      - name: Gate merge on critical regression
-        if: steps.pipeline.outputs.exit_code != '0'
-        run: |
-          echo "::error::Critical regression detected. Merge blocked."
-          exit 1
-
       - name: Send Slack alert
         if: always() && env.SLACK_WEBHOOK_URL != ''
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        continue-on-error: true
         run: |
           python -c "
           from pathlib import Path
@@ -190,3 +196,20 @@ jobs:
           if run:
               send_slack_alert(run)
           "
+
+      - name: Gate merge on regressions
+        if: always()
+        shell: bash
+        env:
+          PIPELINE_OUTCOME: ${{ steps.pipeline.outcome }}
+          DEEPEVAL_OUTCOME: ${{ steps.deepeval.outcome }}
+        run: |
+          if [ "$PIPELINE_OUTCOME" != "success" ]; then
+            echo "::error::Critical regression detected by the analysis pipeline. Merge blocked."
+            exit 1
+          fi
+          if [ "$DEEPEVAL_OUTCOME" != "success" ]; then
+            echo "::error::DeepEval per-case tests failed. Merge blocked."
+            exit 1
+          fi
+          echo "All evaluation gates passed."

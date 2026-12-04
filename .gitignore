@@ -2,9 +2,16 @@ __pycache__/
 *.pyc
 *.pyo
 .env
-runs/*.db
-reports/*.html
+.env.*
 .venv/
 *.egg-info/
 dist/
 build/
+.pytest_cache/
+
+# Generated at runtime — never commit
+runs/
+reports/
+.deepeval/
+deepeval_*.txt
+pipeline_output.txt
