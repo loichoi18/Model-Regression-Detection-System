@@ -69,7 +69,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--baseline",
         default=None,
-        help="Baseline run ID to compare against (default: latest run)",
+        help="Baseline run ID to compare against (default: the approved baseline)",
+    )
+    p.add_argument(
+        "--set-baseline",
+        action="store_true",
+        help="After evaluating, approve this run as the new baseline. "
+        "The very first run in an empty database becomes the baseline automatically.",
     )
     p.add_argument(
         "--warn-threshold",
@@ -163,18 +169,22 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         if not baseline_run:
             logger.warning("Baseline run '%s' not found, skipping comparison", args.baseline)
     else:
-        # Get latest run that isn't the current one
-        all_runs = store.list_runs(limit=5)
-        for r in all_runs:
-            if r.run_id != run.run_id:
-                baseline_run = store.get_run(r.run_id)
-                break
+        # Compare against the approved baseline, not "whatever ran last".
+        baseline_run = store.get_baseline_run()
 
     if baseline_run:
+        logger.info(
+            "Comparing against baseline run %s (prompt %s)",
+            baseline_run.run_id, baseline_run.prompt_version,
+        )
         comparison = compare_runs(baseline_run, run, diff_config)
         logger.info("\n%s", format_comparison_summary(comparison))
     else:
         logger.info("No baseline found — this run becomes the baseline.")
+
+    if args.set_baseline or (baseline_run is None and not args.baseline):
+        store.set_baseline(run.run_id)
+        logger.info("Run %s approved as the new baseline.", run.run_id)
 
     # ── 5. Check for drift ────────────────────────────────────────────
     trend_data = store.get_accuracy_history(limit=30)

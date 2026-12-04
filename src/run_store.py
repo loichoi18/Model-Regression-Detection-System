@@ -83,6 +83,16 @@ class RunStore:
 
             CREATE INDEX IF NOT EXISTS idx_runs_prompt_version
                 ON runs(prompt_version);
+
+            -- Approved ("blessed") baseline runs. New runs are compared
+            -- against the most recently blessed run, never simply against
+            -- whatever ran last: otherwise re-running a regressed prompt
+            -- makes it its own baseline and the regression disappears.
+            CREATE TABLE IF NOT EXISTS baselines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL REFERENCES runs(run_id),
+                set_at TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -155,6 +165,24 @@ class RunStore:
         if row is None:
             return None
         return self._row_to_run(row)
+
+    def set_baseline(self, run_id: str) -> None:
+        """Mark an existing run as the approved baseline."""
+        conn = self._get_conn()
+        if conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is None:
+            raise ValueError(f"Unknown run_id: {run_id}")
+        conn.execute(
+            "INSERT INTO baselines (run_id, set_at) VALUES (?, ?)",
+            (run_id, datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+
+    def get_baseline_run(self) -> EvalRun | None:
+        """Return the most recently approved baseline run, if any."""
+        row = self._get_conn().execute(
+            "SELECT run_id FROM baselines ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return self.get_run(row["run_id"]) if row else None
 
     def get_latest_run(self, prompt_version: str | None = None) -> EvalRun | None:
         """Get the most recent run, optionally filtered by prompt version."""

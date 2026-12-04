@@ -15,6 +15,8 @@ The report is designed to be:
 
 from __future__ import annotations
 
+import html
+
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,11 @@ from src.models import (
 )
 from src.scoring import accuracy_by_category
 
+
+
+def _e(value: object) -> str:
+    """HTML-escape any value inserted into the report."""
+    return html.escape(str(value), quote=True)
 
 def generate_html_report(
     new_run: EvalRun,
@@ -290,9 +297,9 @@ def _build_html(
     <div>
       <h1>Eval Report</h1>
       <div class="meta">
-        <span>Run: {new_run.run_id}</span>
-        <span>Prompt: {new_run.prompt_version}</span>
-        <span>Model: {new_run.model}</span>
+        <span>Run: {_e(new_run.run_id)}</span>
+        <span>Prompt: {_e(new_run.prompt_version)}</span>
+        <span>Model: {_e(new_run.model)}</span>
         <span>{new_run.timestamp.strftime("%Y-%m-%d %H:%M UTC")}</span>
       </div>
     </div>
@@ -363,13 +370,15 @@ def _diff_row(diff: CaseDiff, kind: str) -> str:
     old_sum = (diff.old_summary or "—")[:80]
     new_sum = (diff.new_summary or "—")[:80]
 
+    # Summaries come from the LLM, which reads attacker-controllable email
+    # text, so every dynamic value is HTML-escaped.
     return f"""
     <tr>
-      <td><code>{diff.test_case_id}</code></td>
-      <td>{old_cat}</td>
-      <td><span class="tag {tag_class}">{new_cat}</span></td>
-      <td style="font-size:0.8rem;color:var(--text-muted)">{old_sum}</td>
-      <td style="font-size:0.8rem">{new_sum}</td>
+      <td><code>{_e(diff.test_case_id)}</code></td>
+      <td>{_e(old_cat)}</td>
+      <td><span class="tag {_e(tag_class)}">{_e(new_cat)}</span></td>
+      <td style="font-size:0.8rem;color:var(--text-muted)">{_e(old_sum)}</td>
+      <td style="font-size:0.8rem">{_e(new_sum)}</td>
     </tr>"""
 
 
@@ -415,7 +424,7 @@ def _build_trend_svg(data: list[dict]) -> str:
     step = max(1, n // 6)
     for i in range(0, n, step):
         x = pad_left + (i / (n - 1)) * chart_w
-        label = data[i].get("prompt_version", f"#{i+1}")
+        label = _e(data[i].get("prompt_version", f"#{i+1}"))
         x_labels += f'<text x="{x:.1f}" y="{h - 8}" text-anchor="middle" fill="#94a3b8" font-size="10">{label}</text>'
 
     return f"""<svg viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:{w}px;">

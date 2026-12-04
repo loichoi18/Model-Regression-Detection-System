@@ -346,13 +346,18 @@ with tab_detail:
         for r in results:
             icon = "✅" if r.category_match else "❌"
             with st.expander(f"{icon} {r.test_case_id} — {r.expected_category.value}"):
-                st.markdown(f"**Input email:**\n> {r.input_email}")
+                # Email bodies are untrusted: render as plain text, not Markdown
+                # (Markdown would turn attacker text into links/images).
+                st.markdown("**Input email:**")
+                st.text(r.input_email)
                 st.markdown(
                     f"**Expected:** `{r.expected_category.value}` · "
                     f"**Predicted:** `{r.predicted_category.value if r.predicted_category else 'N/A'}`"
                 )
-                st.markdown(f"**Expected summary:** {r.expected_summary}")
-                st.markdown(f"**Predicted summary:** {r.predicted_summary or 'N/A'}")
+                st.markdown("**Expected summary:**")
+                st.text(r.expected_summary)
+                st.markdown("**Predicted summary (LLM output):**")
+                st.text(r.predicted_summary or "N/A")
                 st.markdown(
                     f"**Relevance:** {r.summary_relevance_score:.1f}/5.0 · "
                     f"**Latency:** {r.latency_ms:.0f}ms · "
@@ -407,8 +412,10 @@ with tab_dataset:
         with st.expander(
             f"[{case.difficulty.value.upper()}] {case.id} — {case.expected_category.value}"
         ):
-            st.markdown(f"**Email:**\n> {case.input_email}")
+            st.markdown("**Email:**")
+            st.text(case.input_email)
             st.markdown(f"**Expected category:** `{case.expected_category.value}`")
-            st.markdown(f"**Expected summary:** {case.expected_summary}")
+            st.markdown("**Expected summary:**")
+            st.text(case.expected_summary)
             if case.notes:
                 st.info(f"📝 {case.notes}")
