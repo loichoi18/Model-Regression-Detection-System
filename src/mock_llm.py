@@ -1,7 +1,7 @@
 """
 Mock LLM provider for development and testing.
 
-Simulates OpenAI-style chat completions with deterministic outputs.
+Simulates chat-model completions with deterministic outputs.
 The mock uses keyword matching to produce realistic-looking classifications,
 including deliberate mistakes on edge cases to make eval diffs interesting.
 """

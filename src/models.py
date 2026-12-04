@@ -51,7 +51,7 @@ class PromptConfig(BaseModel):
     """
     version: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    model: str = "gpt-4o-mini"
+    model: str = "gemini-3.5-flash-lite"
     system_prompt: str
     few_shot_examples: list[FewShotExample] = Field(default_factory=list)
     temperature: float = 0.0

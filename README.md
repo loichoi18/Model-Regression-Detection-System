@@ -4,15 +4,14 @@ CI/CD pipeline that continuously evaluates LLM-powered features against a golden
 
 [![Model Eval CI](https://github.com/loichoi18/Model-Regression-Detection-System/actions/workflows/eval.yml/badge.svg)](https://github.com/loichoi18/Model-Regression-Detection-System/actions/workflows/eval.yml)
 
-> **Current scope — read this first.** The system under test is currently
-> a **deterministic mock LLM** (`src/mock_llm.py`): a keyword classifier
-> with scripted, version-specific degradations so that `v2` and `v3`
-> produce known regressions. That makes the headline numbers below a
-> *test of the pipeline* (diffing, gating, drift, reporting), not a
-> measurement of a real model. Summaries are templates, so summary
-> relevance is not meaningful yet. Plugging in a real provider is a
-> one-class change (see *Swapping to a Real LLM Provider*); a free local
-> Hugging Face model is next on the roadmap.
+> **Two providers.** The classifier runs either on a **real Google Gemini
+> model** (`--provider gemini`) or on a **deterministic mock**
+> (`--provider mock`, the default). The mock is a keyword classifier with
+> scripted, version-specific degradations, so `v2`/`v3` produce known
+> regressions; CI uses it on every PR because it is free, fast and
+> reproducible, which makes those headline numbers a *test of the
+> pipeline*. With Gemini nothing is scripted: a prompt only regresses if
+> the model really does worse with it.
 
 Sample reports: [v2 regression](docs/sample-reports/v2_regression.html) ·
 [v3 subtle regression](docs/sample-reports/v3_subtle.html)
@@ -26,7 +25,8 @@ src/
   models.py             Pydantic type contracts for the entire pipeline
   prompt_loader.py      Loads and validates versioned YAML prompts
   classifier.py         The LLM feature under test (email classifier)
-  mock_llm.py           Deterministic mock provider (swappable with real API)
+  mock_llm.py           Deterministic mock provider (default, used in CI)
+  gemini_provider.py    Real Google Gemini provider + provider factory
   dataset_loader.py     Golden dataset loading and filtering
   eval_runner.py        Async test runner with concurrency control
   scoring.py            Multi-dimensional scoring (accuracy, relevance, latency)
@@ -65,11 +65,17 @@ python run_eval.py --prompt v3                    # 99%: 1 case regression liste
 python run_eval.py --prompt v2                    # 95%: CRITICAL (exit 1 with --ci)
 python run_eval.py --prompt v3 --set-baseline     # approve a run as the new baseline
 
+# ── Real model: Google Gemini ──
+cp .env.example .env               # then put your GEMINI_API_KEY in it
+export $(grep -v '^#' .env | xargs)  # PowerShell: see "Running with Gemini" below
+python run_eval.py --prompt v1 --provider gemini   # baseline for this model
+python run_eval.py --prompt v2 --provider gemini   # does the weaker prompt really regress?
+
 # ── Dashboard ──
 streamlit run streamlit_app.py
 
 # ── Tests ──
-python -m pytest tests/test_security_and_baseline.py -q   # baseline, XSS, versioning
+python -m pytest tests/ -q --ignore=tests/test_e2e.py    # baseline, XSS, Gemini provider (mocked HTTP)
 python tests/test_e2e.py                                   # 79 end-to-end assertions
 ```
 
@@ -109,13 +115,32 @@ compare against a specific run with `--baseline <run_id>`.
 
 Drift detection thresholds are in `src/drift.py` (`DriftConfig`). Adjust `accuracy_floor` if your baseline accuracy shifts after dataset changes.
 
-## Swapping to a Real LLM Provider
+## Running with Gemini
 
-The system uses a `LLMProvider` protocol. To use OpenAI:
+1. Create a free API key at <https://aistudio.google.com/apikey>.
+2. Put it in `.env` (copy `.env.example`; `.env` is git-ignored) or set it
+   in your shell:
+   - bash: `export GEMINI_API_KEY=...`
+   - PowerShell: `$env:GEMINI_API_KEY="..."`
+3. Run `python run_eval.py --prompt v1 --provider gemini`.
 
-1. Create a class implementing `async def classify(self, prompt_config, email_text) -> tuple[ClassificationResult, float, int]`
-2. Pass it to `EmailClassifier(provider=YourProvider())`
-3. The mock and real provider are interchangeable — no other code changes needed.
+Notes:
+- The model comes from the prompt YAML (`gemini-3.5-flash-lite`); override
+  it with `--model` or `GEMINI_MODEL`. Model IDs change, so copy a current
+  one from AI Studio if you get a "model not found" error.
+- The free tier allows only a few requests per minute. The provider
+  retries 429 responses with backoff and runs 2 calls in parallel by
+  default (`--max-concurrency`). 100 cases take a few minutes.
+- Baselines are kept **per model**: Gemini runs are never compared with
+  mock runs.
+- On the free tier Google may use your prompts to improve its products —
+  fine for this synthetic dataset, not for real customer emails.
+- DeepEval can use Gemini too: `EVAL_PROVIDER=gemini deepeval test run
+  test_email_classifier.py`.
+
+Any other model can be added by implementing the `LLMProvider` protocol
+(`async def classify(prompt_config, email_text) -> (ClassificationResult,
+latency_ms, tokens)`) and registering it in `src/gemini_provider.get_provider`.
 
 ## CI pipeline
 
@@ -143,7 +168,7 @@ the dataset or the code:
 DeepEval gives us pytest-style test assertions, per-case pass/fail visibility, and a battle-tested CI/CD runner. But it doesn't do run-to-run comparison, historical drift detection, or custom HTML diff reports. Our custom pipeline fills those gaps. The two layers complement each other: DeepEval catches regressions at the test-case level, our pipeline catches them at the aggregate level across runs.
 
 **Why custom DeepEval metrics instead of built-in G-Eval?**
-G-Eval requires an API key and costs money per eval. Our custom `CategoryCorrectnessMetric` is deterministic and free — ideal for CI that runs on every PR. When `OPENAI_API_KEY` is set, the system can use G-Eval for deeper scoring in nightly runs. The adapter (`src/deepeval_adapter.py`) makes both modes seamless.
+G-Eval requires an API key and costs money per eval. Our custom `CategoryCorrectnessMetric` is deterministic and free — ideal for CI that runs on every PR. When `GEMINI_API_KEY` is set, the system can use G-Eval with Gemini as the judge for deeper scoring. The adapter (`src/deepeval_adapter.py`) makes both modes seamless.
 
 **Why hand-curated test cases, not LLM-generated?**
 Evaluation quality is bounded by data quality. LLM-generated test cases inherit the biases and failure modes of the generator — they can't test for blind spots they share. The dataset grows organically from real failures.
@@ -154,8 +179,8 @@ A prompt can pass every individual eval but still degrade slowly. If accuracy dr
 **Why SQLite instead of Postgres?**
 This is an append-only audit log with single-writer access (the CI runner). SQLite is zero-config, portable, and fast enough for thousands of runs. The database file ships with the repo for local development. If you need multi-writer access, swap `RunStore` for a Postgres-backed implementation.
 
-**Why mock the LLM instead of always calling the real API?**
-CI runs on every PR. At 58 test cases per run, that's 58 API calls per PR. With multiple PRs per day, costs and latency add up fast. The mock produces deterministic, version-aware outputs that exercise the full pipeline. Real API runs happen on a schedule (nightly) or on-demand.
+**Why mock the LLM in CI instead of always calling Gemini?**
+CI runs on every PR. At 100 test cases per run (plus the v1 baseline), that's 200+ API calls per PR, which a free-tier key can't absorb, and PR code should never see the API key. The mock produces deterministic, version-aware outputs that exercise the full pipeline. Real Gemini runs are on-demand: locally, or via the workflow's manual "Run workflow" button with `provider: gemini` (uses the `GEMINI_API_KEY` repository secret).
 
 ## Docker
 
@@ -168,6 +193,11 @@ docker run --rm \
   -e SLACK_WEBHOOK_URL="https://hooks.slack.com/..." \
   -v $(pwd)/runs:/app/runs \
   model-eval --prompt v2 --ci
+
+# With the real model
+docker run --rm -e GEMINI_API_KEY \
+  -v $(pwd)/runs:/app/runs \
+  model-eval --prompt v2 --provider gemini
 ```
 
 Mount `/app/runs` to persist eval history across container runs.
