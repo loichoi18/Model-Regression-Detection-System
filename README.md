@@ -2,6 +2,21 @@
 
 CI/CD pipeline that continuously evaluates LLM-powered features against a golden dataset, detects quality regressions on prompt or model changes, and alerts the team before degraded outputs reach users.
 
+[![Model Eval CI](https://github.com/loichoi18/Model-Regression-Detection-System/actions/workflows/eval.yml/badge.svg)](https://github.com/loichoi18/Model-Regression-Detection-System/actions/workflows/eval.yml)
+
+> **Current scope — read this first.** The system under test is currently
+> a **deterministic mock LLM** (`src/mock_llm.py`): a keyword classifier
+> with scripted, version-specific degradations so that `v2` and `v3`
+> produce known regressions. That makes the headline numbers below a
+> *test of the pipeline* (diffing, gating, drift, reporting), not a
+> measurement of a real model. Summaries are templates, so summary
+> relevance is not meaningful yet. Plugging in a real provider is a
+> one-class change (see *Swapping to a Real LLM Provider*); a free local
+> Hugging Face model is next on the roadmap.
+
+Sample reports: [v2 regression](docs/sample-reports/v2_regression.html) ·
+[v3 subtle regression](docs/sample-reports/v3_subtle.html)
+
 ## Architecture
 
 ```
@@ -37,7 +52,7 @@ The system has two evaluation layers that work together:
 
 ```bash
 # Install
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # ── DeepEval tests (pytest-style, per-case pass/fail) ──
 deepeval test run test_email_classifier.py                          # v1: 100/100
@@ -45,15 +60,17 @@ EVAL_PROMPT_VERSION=v3 deepeval test run test_email_classifier.py   # v3:  99/10
 EVAL_PROMPT_VERSION=v2 deepeval test run test_email_classifier.py   # v2:  95/100 (5 regressions)
 
 # ── Custom pipeline (diff analysis, drift, reports) ──
-python run_eval.py --prompt v1                    # Baseline: 100%
-python run_eval.py --prompt v3                    # Subtle: 99%, 1 regression detected
-python run_eval.py --prompt v2                    # Aggressive: 95%, CRITICAL
+python run_eval.py --prompt v1                    # first run → approved baseline (100%)
+python run_eval.py --prompt v3                    # 99%: 1 case regression listed, aggregate OK
+python run_eval.py --prompt v2                    # 95%: CRITICAL (exit 1 with --ci)
+python run_eval.py --prompt v3 --set-baseline     # approve a run as the new baseline
 
 # ── Dashboard ──
 streamlit run streamlit_app.py
 
-# ── Full test suite ──
-python tests/test_e2e.py                          # 79 assertions
+# ── Tests ──
+python -m pytest tests/test_security_and_baseline.py -q   # baseline, XSS, versioning
+python tests/test_e2e.py                                   # 79 end-to-end assertions
 ```
 
 ## Adding Test Cases
@@ -75,8 +92,20 @@ Pass as CLI flags or set in CI:
 
 | Flag | Default | What it does |
 |------|---------|-------------|
-| `--warn-threshold` | `0.03` | Accuracy drop to trigger WARNING |
-| `--critical-threshold` | `0.08` | Accuracy drop to trigger CRITICAL (blocks merge) |
+| `--warn-threshold` | `0.02` (env `EVAL_WARN_THRESHOLD`) | Accuracy drop to trigger WARNING |
+| `--critical-threshold` | `0.04` (env `EVAL_CRITICAL_THRESHOLD`) | Accuracy drop to trigger CRITICAL (blocks merge) |
+
+CI uses `0.03` / `0.08`. With 100 cases, a 1-point drop is within noise,
+so the aggregate gate deliberately ignores it; the DeepEval stage still
+fails on any per-case regression.
+
+### Baselines
+
+New runs are compared against the most recently **approved** baseline,
+not simply the previous run (otherwise re-running a regressed prompt
+would make it its own baseline). The first run in an empty database is
+approved automatically; approve later runs with `--set-baseline`, or
+compare against a specific run with `--baseline <run_id>`.
 
 Drift detection thresholds are in `src/drift.py` (`DriftConfig`). Adjust `accuracy_floor` if your baseline accuracy shifts after dataset changes.
 
@@ -87,6 +116,20 @@ The system uses a `LLMProvider` protocol. To use OpenAI:
 1. Create a class implementing `async def classify(self, prompt_config, email_text) -> tuple[ClassificationResult, float, int]`
 2. Pass it to `EmailClassifier(provider=YourProvider())`
 3. The mock and real provider are interchangeable — no other code changes needed.
+
+## CI pipeline
+
+`.github/workflows/eval.yml` runs on pull requests that touch prompts,
+the dataset or the code:
+
+1. Detects the highest changed `prompts/vN.yaml` (validated against
+   `^v[0-9]+$`; untrusted values are passed via env vars, never
+   interpolated into scripts).
+2. Runs the pytest suite and the end-to-end script.
+3. DeepEval per-case tests for the new prompt (fails on any mismatch).
+4. Regression analysis against a fresh v1 baseline, with HTML report.
+5. Uploads reports, comments on the PR, sends Slack if configured, and
+   blocks the merge if either stage failed.
 
 ## Slack Setup
 
