@@ -125,9 +125,10 @@ Drift detection thresholds are in `src/drift.py` (`DriftConfig`). Adjust `accura
 3. Run `python run_eval.py --prompt v1 --provider gemini`.
 
 Notes:
-- The model comes from the prompt YAML (`gemini-3.5-flash-lite`); override
-  it with `--model` or `GEMINI_MODEL`. Model IDs change, so copy a current
-  one from AI Studio if you get a "model not found" error.
+- The default model is `gemini-3.5-flash-lite`; override it with `--model`
+  or `GEMINI_MODEL` (a `model:` in a prompt YAML is used only if it names a
+  Gemini model). Model IDs change, so copy a current one from AI Studio if
+  you get a "model not found" error.
 - The free tier allows only a few requests per minute. The provider
   retries 429 responses with backoff and runs 2 calls in parallel by
   default (`--max-concurrency`). 100 cases take a few minutes.

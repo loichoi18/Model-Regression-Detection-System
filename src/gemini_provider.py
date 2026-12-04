@@ -60,7 +60,10 @@ class GeminiProvider:
                 "https://aistudio.google.com/apikey and export it, "
                 "or run with --provider mock."
             )
-        # Model precedence: explicit arg > GEMINI_MODEL env > prompt YAML > default.
+        # Model precedence: explicit arg > GEMINI_MODEL env > a Gemini model
+        # named in the prompt YAML > DEFAULT_MODEL. (The demo YAMLs keep their
+        # original non-Gemini model field: editing v2/v3 would, correctly,
+        # trip the CI gate because those are the deliberately weaker prompts.)
         self._model_override = model or os.environ.get("GEMINI_MODEL")
         self._client = client or genai.Client(
             api_key=key,

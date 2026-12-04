@@ -59,7 +59,7 @@ def test_classify_sends_prompt_and_parses_result(monkeypatch) -> None:
     assert result.category == EmailCategory.BILLING
     assert result.summary == "Customer was charged twice."
     assert tokens == 150 and latency_ms >= 0
-    assert f"{prompt.model}:generateContent" in seen["url"]
+    assert "gemini-3.5-flash-lite:generateContent" in seen["url"]
     body = seen["body"]
     assert body["systemInstruction"]["parts"][0]["text"].startswith("You are a customer support email classifier")
     # few-shot examples become user/model turns, then the email itself
