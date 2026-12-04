@@ -182,7 +182,6 @@ _KEYWORD_MAP: dict[str, EmailCategory] = {
     "conference": EmailCategory.GENERAL,
     "demo": EmailCategory.GENERAL,
     "bank account": EmailCategory.GENERAL,
-    "nigerian": EmailCategory.GENERAL,
     "transferring": EmailCategory.GENERAL,
     "legitimate": EmailCategory.GENERAL,
     "documentation": EmailCategory.GENERAL,
@@ -219,6 +218,12 @@ _SUMMARY_TEMPLATES = {
     EmailCategory.ACCOUNT: "Customer needs assistance with their account settings or access.",
     EmailCategory.GENERAL: "Customer has a general inquiry or feedback about the service.",
 }
+
+
+def _version_number(version: str) -> int:
+    """'v12' -> 12. String comparison would put 'v10' before 'v3'."""
+    digits = "".join(ch for ch in version if ch.isdigit())
+    return int(digits) if digits else 0
 
 
 class MockLLMProvider:
@@ -262,7 +267,7 @@ class MockLLMProvider:
         # v3 prompt has a subtle flaw — only sarcasm detection fails
         if prompt_config.version == "v2":
             category = self._apply_v2_degradation(email_text, category)
-        elif prompt_config.version >= "v3":
+        elif _version_number(prompt_config.version) >= 3:
             category = self._apply_v3_degradation(email_text, category)
 
         # Generate summary
