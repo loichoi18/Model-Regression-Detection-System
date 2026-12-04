@@ -11,7 +11,7 @@ This file follows DeepEval's CI/CD testing pattern:
 The test file works in two modes:
   1. Mock mode (default): No API key needed, zero cost, deterministic.
      Uses CategoryCorrectnessMetric + SummaryQualityMetric (text similarity).
-  2. LLM Judge mode: Set OPENAI_API_KEY to enable G-Eval for deeper scoring.
+  2. Real model: set EVAL_PROVIDER=gemini (and GEMINI_API_KEY) to test Gemini instead of the mock.
      Falls back to mock mode gracefully if key isn't set.
 
 This is the file that CI/CD triggers on every PR.
@@ -41,7 +41,7 @@ from src.deepeval_adapter import (
     SummaryQualityMetric,
     golden_dataset_to_deepeval,
 )
-from src.mock_llm import MockLLMProvider
+from src.gemini_provider import get_provider
 from src.prompt_loader import load_prompt
 
 # ---------------------------------------------------------------------------
@@ -59,7 +59,9 @@ MOCK_SEED = int(os.environ.get("EVAL_MOCK_SEED", "42"))
 _dataset = load_dataset(DATASET_VERSION)
 _deepeval_dataset = golden_dataset_to_deepeval(_dataset)
 _prompt_config = load_prompt(PROMPT_VERSION)
-_classifier = EmailClassifier(provider=MockLLMProvider(seed=MOCK_SEED))
+_classifier = EmailClassifier(
+    provider=get_provider(os.environ.get("EVAL_PROVIDER", "mock"), seed=MOCK_SEED)
+)
 
 # ---------------------------------------------------------------------------
 # Metrics

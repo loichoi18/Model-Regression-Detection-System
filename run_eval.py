@@ -16,9 +16,15 @@ Usage:
   python run_eval.py --prompt v2 --baseline <id>    # Compare to specific run
   python run_eval.py --prompt v1 --report-only      # Just generate report for latest
 
+Providers:
+  --provider mock      Deterministic keyword mock (default; free, used in CI)
+  --provider gemini    Real Google Gemini model (needs GEMINI_API_KEY)
+
 Environment:
   SLACK_WEBHOOK_URL    Slack webhook for alerts (optional)
-  OPENAI_API_KEY       OpenAI API key (optional, uses mock if not set)
+  GEMINI_API_KEY       Google AI Studio key (required for --provider gemini)
+  GEMINI_MODEL         Override the model named in the prompt YAML (optional)
+  EVAL_PROVIDER        Default for --provider (optional)
 """
 
 from __future__ import annotations
@@ -36,7 +42,7 @@ from src.dataset_loader import load_dataset, dataset_stats
 from src.diff_engine import DiffConfig, compare_runs, format_comparison_summary
 from src.drift import DriftConfig, detect_drift
 from src.eval_runner import EvalRunner
-from src.mock_llm import MockLLMProvider
+from src.gemini_provider import get_provider
 from src.models import RegressionSeverity
 from src.prompt_loader import load_prompt, list_prompt_versions
 from src.reporter import generate_html_report
@@ -106,6 +112,23 @@ def parse_args() -> argparse.Namespace:
         help="CI mode: exit with non-zero code on critical regressions",
     )
     p.add_argument(
+        "--provider",
+        choices=["mock", "gemini"],
+        default=os.getenv("EVAL_PROVIDER", "mock"),
+        help="LLM provider: deterministic mock (default) or real Gemini",
+    )
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Gemini model ID (default: $GEMINI_MODEL, else the prompt YAML)",
+    )
+    p.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="Parallel LLM calls (default: 10 for mock, 2 for gemini free-tier limits)",
+    )
+    p.add_argument(
         "--db",
         default=None,
         help="Path to SQLite database (default: runs/eval_history.db)",
@@ -138,9 +161,18 @@ async def run_pipeline(args: argparse.Namespace) -> int:
     )
 
     # ── 2. Run evaluation ─────────────────────────────────────────────
-    provider = MockLLMProvider(seed=42)
+    provider = get_provider(args.provider, model=args.model, seed=42)
+    if args.provider == "mock":
+        # Record runs as "mock" so they are never compared with real-model runs.
+        prompt_config = prompt_config.model_copy(update={"model": "mock"})
+    else:
+        prompt_config = prompt_config.model_copy(
+            update={"model": provider._model_for(prompt_config)}
+        )
+    logger.info("Provider: %s (model: %s)", args.provider, prompt_config.model)
+    concurrency = args.max_concurrency or (10 if args.provider == "mock" else 2)
     classifier = EmailClassifier(provider=provider)
-    runner = EvalRunner(classifier=classifier)
+    runner = EvalRunner(classifier=classifier, max_concurrency=concurrency)
 
     logger.info("Running evaluation...")
 
@@ -170,8 +202,9 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         if not baseline_run:
             logger.warning("Baseline run '%s' not found, skipping comparison", args.baseline)
     else:
-        # Compare against the approved baseline, not "whatever ran last".
-        baseline_run = store.get_baseline_run()
+        # Compare against the approved baseline for the same model, not
+        # "whatever ran last".
+        baseline_run = store.get_baseline_run(model=prompt_config.model)
 
     if baseline_run:
         logger.info(

@@ -177,11 +177,27 @@ class RunStore:
         )
         conn.commit()
 
-    def get_baseline_run(self) -> EvalRun | None:
-        """Return the most recently approved baseline run, if any."""
-        row = self._get_conn().execute(
-            "SELECT run_id FROM baselines ORDER BY id DESC LIMIT 1"
-        ).fetchone()
+    def get_baseline_run(self, model: str | None = None) -> EvalRun | None:
+        """Return the most recently approved baseline run, if any.
+
+        With `model`, only baselines produced by that model count, so a
+        Gemini run is never compared against a mock-provider baseline.
+        """
+        conn = self._get_conn()
+        if model is None:
+            row = conn.execute(
+                "SELECT run_id FROM baselines ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT b.run_id FROM baselines b
+                JOIN runs r ON r.run_id = b.run_id
+                WHERE r.model = ?
+                ORDER BY b.id DESC LIMIT 1
+                """,
+                (model,),
+            ).fetchone()
         return self.get_run(row["run_id"]) if row else None
 
     def get_latest_run(self, prompt_version: str | None = None) -> EvalRun | None:

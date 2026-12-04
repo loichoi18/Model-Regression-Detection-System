@@ -12,7 +12,7 @@ Design rationale:
   This adapter is the bridge between the two systems.
 
   Custom metrics allow us to run in "mock mode" (no API key needed, zero cost)
-  or "llm-judge mode" (real G-Eval scoring via OpenAI) with a single flag.
+  or "llm-judge mode" (real G-Eval scoring with Gemini as the judge) with a single flag.
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ class CategoryCorrectnessMetric(BaseMetric):
 class SummaryQualityMetric(BaseMetric):
     """
     Evaluates summary quality using text similarity (mock mode)
-    or LLM-as-judge (when OPENAI_API_KEY is available).
+    or LLM-as-judge (when GEMINI_API_KEY is available).
 
     Mock mode: Uses our TextSimilarityScorer (Jaccard + bigram overlap)
     LLM mode: Falls back to mock if no API key is set.
@@ -145,7 +145,7 @@ class SummaryQualityMetric(BaseMetric):
 
     def __init__(self, threshold: float = 0.5, use_llm_judge: bool = False):
         self.threshold = threshold
-        self.use_llm_judge = use_llm_judge and bool(os.environ.get("OPENAI_API_KEY"))
+        self.use_llm_judge = use_llm_judge and bool(os.environ.get("GEMINI_API_KEY"))
         self._scorer = TextSimilarityScorer()
         self._score: float = 0.0
         self._reason: str = ""
@@ -368,7 +368,7 @@ def deepeval_results_to_eval_run(
 
 
 # ---------------------------------------------------------------------------
-# G-Eval factory (for when OPENAI_API_KEY is available)
+# G-Eval factory (for when GEMINI_API_KEY is available)
 # ---------------------------------------------------------------------------
 
 def create_geval_category_metric(threshold: float = 0.7) -> GEval | None:
@@ -376,10 +376,19 @@ def create_geval_category_metric(threshold: float = 0.7) -> GEval | None:
     Create a G-Eval metric for category correctness using LLM-as-judge.
     Returns None if no API key is available (falls back to deterministic metric).
     """
-    if not os.environ.get("OPENAI_API_KEY"):
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
         return None
 
+    from deepeval.models import GeminiModel
+
+    judge = GeminiModel(
+        model=os.environ.get("GEMINI_JUDGE_MODEL", "gemini-3.6-flash"),
+        api_key=api_key,
+        temperature=0,
+    )
     return GEval(
+        model=judge,
         name="Category Correctness (LLM Judge)",
         criteria=(
             "Evaluate whether the actual email classification matches the expected "

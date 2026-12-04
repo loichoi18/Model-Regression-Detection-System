@@ -18,6 +18,12 @@ on:
         description: 'Prompt version to evaluate (e.g. v3)'
         required: true
         default: 'v1'
+      provider:
+        description: 'LLM for the regression analysis (gemini needs the GEMINI_API_KEY secret)'
+        required: true
+        default: 'mock'
+        type: choice
+        options: [mock, gemini]
 
 permissions:
   contents: read
@@ -83,7 +89,7 @@ jobs:
       - name: Unit and end-to-end tests
         shell: bash
         run: |
-          python -m pytest tests/test_security_and_baseline.py -q
+          python -m pytest tests/ -q --ignore=tests/test_e2e.py
           python tests/test_e2e.py
 
       # ── Stage 1: DeepEval per-case tests ──────────────────────────
@@ -103,12 +109,19 @@ jobs:
         continue-on-error: true
 
       # ── Stage 2: Diff + drift + report against the approved v1 baseline ──
+      # PRs always use the free, deterministic mock. A real Gemini run is
+      # manual (workflow_dispatch) so PR code never sees the API key.
       - name: Run regression analysis pipeline
         id: pipeline
         shell: bash
         env:
           PROMPT_VERSION: ${{ steps.detect.outputs.version }}
+          EVAL_PROVIDER: ${{ github.event_name == 'workflow_dispatch' && inputs.provider || 'mock' }}
+          GEMINI_API_KEY: ${{ github.event_name == 'workflow_dispatch' && inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
         run: |
+          if [ "$EVAL_PROVIDER" != "mock" ] && [ "$EVAL_PROVIDER" != "gemini" ]; then
+            echo "::error::provider must be mock or gemini"; exit 1
+          fi
           python run_eval.py --prompt v1 --no-slack --db runs/ci_eval.db
           python run_eval.py \
             --prompt "$PROMPT_VERSION" \

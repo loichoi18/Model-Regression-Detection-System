@@ -5,3 +5,4 @@ requests==2.34.2
 pandas==3.1.2
 streamlit==1.68.0
 deepeval==4.3.7
+google-genai==3.7.0

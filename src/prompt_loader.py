@@ -58,7 +58,7 @@ def _parse_prompt(data: dict) -> PromptConfig:
     return PromptConfig(
         version=data["version"],
         created_at=data.get("created_at"),
-        model=data.get("model", "gpt-4o-mini"),
+        model=data.get("model", "gemini-3.5-flash-lite"),
         system_prompt=data["system_prompt"],
         few_shot_examples=few_shots,
         temperature=data.get("temperature", 0.0),
