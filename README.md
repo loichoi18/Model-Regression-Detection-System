@@ -57,12 +57,12 @@ pip install -r requirements-dev.txt
 # ── DeepEval tests (pytest-style, per-case pass/fail) ──
 deepeval test run test_email_classifier.py                          # v1: 100/100
 EVAL_PROMPT_VERSION=v3 deepeval test run test_email_classifier.py   # v3:  99/100 (1 subtle regression)
-EVAL_PROMPT_VERSION=v2 deepeval test run test_email_classifier.py   # v2:  95/100 (5 regressions)
+EVAL_PROMPT_VERSION=v2 deepeval test run test_email_classifier.py   # v2:  94/100 (6 regressions)
 
 # ── Custom pipeline (diff analysis, drift, reports) ──
 python run_eval.py --prompt v1                    # first run → approved baseline (100%)
 python run_eval.py --prompt v3                    # 99%: 1 case regression listed, aggregate OK
-python run_eval.py --prompt v2                    # 95%: CRITICAL (exit 1 with --ci)
+python run_eval.py --prompt v2                    # 94%: CRITICAL (exit 1 with --ci)
 python run_eval.py --prompt v3 --set-baseline     # approve a run as the new baseline
 
 # ── Real model: Google Gemini ──
@@ -76,7 +76,7 @@ streamlit run streamlit_app.py
 
 # ── Tests ──
 python -m pytest tests/ -q --ignore=tests/test_e2e.py    # baseline, XSS, Gemini provider (mocked HTTP)
-python tests/test_e2e.py                                   # 79 end-to-end assertions
+python tests/test_e2e.py                                   # 80 end-to-end assertions
 ```
 
 ## Adding Test Cases
