@@ -248,7 +248,21 @@ class MockLLMProvider:
         self.base_latency_ms = base_latency_ms
         self.latency_jitter_ms = latency_jitter_ms
         self.edge_case_error_rate = edge_case_error_rate
+        self._seed = seed
+        # Only used for latency jitter. Anything that affects the predicted
+        # category uses a per-email RNG (see _case_rng): a shared RNG would be
+        # consumed in whatever order the concurrent async tasks finish, which
+        # differs between machines and Python versions (e.g. Windows timers),
+        # so the "deterministic" mock gave 95% on one machine and 96% on another.
         self._rng = random.Random(seed)
+
+    def _case_rng(self, prompt_version: str, email_text: str) -> random.Random:
+        """RNG that depends only on (seed, prompt version, email text).
+
+        random.Random hashes str seeds with SHA-512, so this is stable across
+        processes, platforms and PYTHONHASHSEED values.
+        """
+        return random.Random(f"{self._seed}:{prompt_version}:{email_text}")
 
     async def classify(
         self, prompt_config: PromptConfig, email_text: str
@@ -358,10 +372,11 @@ class MockLLMProvider:
 
         # v2 sometimes confuses short emails
         if len(email_text.split()) < 10:
-            if self._rng.random() < 0.3:
+            rng = self._case_rng("v2", email_text)
+            if rng.random() < 0.3:
                 categories = list(EmailCategory)
                 categories.remove(original_category)
-                return self._rng.choice(categories)
+                return rng.choice(categories)
 
         return original_category
 

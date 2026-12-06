@@ -70,3 +70,26 @@ def test_set_baseline_promotes_a_run(tmp_path, monkeypatch) -> None:
 def test_unknown_run_cannot_be_baseline(tmp_path) -> None:
     with pytest.raises(ValueError):
         RunStore(tmp_path / "eval.db").set_baseline("does-not-exist")
+
+
+def test_mock_results_do_not_depend_on_concurrency() -> None:
+    """The mock must give identical predictions however the async tasks are
+    scheduled (Windows vs Linux timers, Python versions, concurrency)."""
+    from src.classifier import EmailClassifier
+    from src.eval_runner import EvalRunner
+    from src.dataset_loader import load_dataset
+    from src.mock_llm import MockLLMProvider
+    from src.prompt_loader import load_prompt
+
+    dataset = load_dataset()
+    prompt = load_prompt("v2")
+
+    def predictions(concurrency: int) -> dict:
+        runner = EvalRunner(
+            classifier=EmailClassifier(provider=MockLLMProvider(seed=42)),
+            max_concurrency=concurrency,
+        )
+        run = asyncio.run(runner.execute(prompt, dataset))
+        return {r.test_case_id: r.predicted_category for r in run.results}
+
+    assert predictions(1) == predictions(25)
