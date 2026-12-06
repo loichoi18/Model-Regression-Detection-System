@@ -11,13 +11,17 @@ Setup:
   - export GEMINI_API_KEY=...            (never commit it)
   - optional: export GEMINI_MODEL=...    (overrides the model in the prompt YAML)
 
-Free-tier keys allow only a few requests per minute, so 429 / 5xx
-responses are retried with exponential backoff. Keep concurrency low
-(`run_eval.py --provider gemini --max-concurrency 2`).
+Rate limits: free-tier keys allow only ~15 requests per minute per model.
+The provider paces requests itself (`requests_per_minute`, default 12, or
+GEMINI_RPM / `run_eval.py --rpm`) so a run stays under the quota instead of
+hammering the API and relying on 429 retries. Retries with exponential
+backoff remain as a safety net for 429 / 5xx responses. With a paid key,
+raise the limit (e.g. `--rpm 500`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -37,6 +41,31 @@ CLASSIFICATION_SCHEMA: dict[str, Any] = {
 }
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_RPM = 12  # a little under the free tier's 15 RPM
+
+
+class RequestPacer:
+    """Async pacer: starts at most `rpm` requests per minute, evenly spaced.
+
+    Shared by all concurrent tasks of one provider, so concurrency can stay
+    above 1 (latency overlaps) without bursting past the quota.
+    """
+
+    def __init__(self, rpm: float):
+        self.interval = 60.0 / rpm if rpm and rpm > 0 else 0.0
+        self._lock = asyncio.Lock()
+        self._next = 0.0
+
+    async def wait(self) -> None:
+        if not self.interval:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next)
+            self._next = start + self.interval
+        delay = start - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
 
 
 class GeminiProvider:
@@ -48,6 +77,7 @@ class GeminiProvider:
         model: str | None = None,
         client: Any = None,
         retry_attempts: int = 6,
+        requests_per_minute: float | None = None,
     ):
         from google import genai
         from google.genai import types
@@ -60,6 +90,9 @@ class GeminiProvider:
                 "https://aistudio.google.com/apikey and export it, "
                 "or run with --provider mock."
             )
+        rpm = requests_per_minute or float(os.environ.get("GEMINI_RPM", DEFAULT_RPM))
+        self.requests_per_minute = rpm
+        self._pacer = RequestPacer(rpm)
         # Model precedence: explicit arg > GEMINI_MODEL env > a Gemini model
         # named in the prompt YAML > DEFAULT_MODEL. (The demo YAMLs keep their
         # original non-Gemini model field: editing v2/v3 would, correctly,
@@ -80,7 +113,10 @@ class GeminiProvider:
         )
 
     def __repr__(self) -> str:  # never show the key
-        return f"GeminiProvider(model={self._model_override or 'from prompt'})"
+        return (
+            f"GeminiProvider(model={self._model_override or 'from prompt'}, "
+            f"rpm={self.requests_per_minute:g})"
+        )
 
     def _model_for(self, prompt_config: PromptConfig) -> str:
         if self._model_override:
@@ -104,6 +140,7 @@ class GeminiProvider:
         self, prompt_config: PromptConfig, email_text: str
     ) -> tuple[ClassificationResult, float, int]:
         types = self._types
+        await self._pacer.wait()  # waiting for a slot is not model latency
         start = time.perf_counter()
         resp = await self._client.aio.models.generate_content(
             model=self._model_for(prompt_config),
@@ -116,6 +153,9 @@ class GeminiProvider:
                 max_output_tokens=max(prompt_config.max_tokens, 2048),
                 response_mime_type="application/json",
                 response_json_schema=CLASSIFICATION_SCHEMA,
+                # We never pass tools; turning AFC off also silences the
+                # SDK's per-request "AFC is enabled" log line.
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             ),
         )
         latency_ms = (time.perf_counter() - start) * 1000
@@ -145,5 +185,8 @@ def get_provider(name: str, **kwargs):
         from src.mock_llm import MockLLMProvider
         return MockLLMProvider(seed=kwargs.get("seed", 42))
     if name == "gemini":
-        return GeminiProvider(model=kwargs.get("model"))
+        return GeminiProvider(
+            model=kwargs.get("model"),
+            requests_per_minute=kwargs.get("rpm"),
+        )
     raise ValueError(f"Unknown provider '{name}'. Use 'mock' or 'gemini'.")

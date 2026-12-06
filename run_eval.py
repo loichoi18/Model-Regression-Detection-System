@@ -55,6 +55,9 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 logger = logging.getLogger("run_eval")
+# The Gemini SDK logs every retry at INFO with the full error payload; keep
+# the console readable. Failed cases are still reported below.
+logging.getLogger("google_genai").setLevel(logging.WARNING)
 
 REPORTS_DIR = Path(__file__).parent / "reports"
 
@@ -123,6 +126,13 @@ def parse_args() -> argparse.Namespace:
         help="Gemini model ID (default: $GEMINI_MODEL, else the prompt YAML)",
     )
     p.add_argument(
+        "--rpm",
+        type=float,
+        default=None,
+        help="Gemini requests per minute (default: $GEMINI_RPM or 12, under the "
+        "free tier's 15). Raise it for a paid key.",
+    )
+    p.add_argument(
         "--max-concurrency",
         type=int,
         default=None,
@@ -161,7 +171,7 @@ async def run_pipeline(args: argparse.Namespace) -> int:
     )
 
     # ── 2. Run evaluation ─────────────────────────────────────────────
-    provider = get_provider(args.provider, model=args.model, seed=42)
+    provider = get_provider(args.provider, model=args.model, rpm=args.rpm, seed=42)
     if args.provider == "mock":
         # Record runs as "mock" so they are never compared with real-model runs.
         prompt_config = prompt_config.model_copy(update={"model": "mock"})
@@ -188,6 +198,16 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         run.avg_summary_relevance,
         run.avg_latency_ms,
     )
+
+    failed = [r for r in run.results if r.error]
+    if failed:
+        logger.warning(
+            "%d/%d cases FAILED (e.g. rate limit / API error) and are excluded "
+            "from the metrics: %s. This run is INCOMPLETE: it will not be "
+            "approved as a baseline. Re-run, or lower --rpm.",
+            len(failed), len(run.results),
+            ", ".join(r.test_case_id for r in failed[:10]) + (" ..." if len(failed) > 10 else ""),
+        )
 
     # ── 3. Save run ───────────────────────────────────────────────────
     store.save_run(run)
@@ -217,11 +237,17 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         logger.info("No baseline found — this run becomes the baseline.")
 
     if args.set_baseline or (baseline_run is None and not args.baseline):
-        store.set_baseline(run.run_id)
-        logger.info("Run %s approved as the new baseline.", run.run_id)
+        if failed:
+            logger.warning(
+                "Not approving run %s as baseline: %d case(s) failed.",
+                run.run_id, len(failed),
+            )
+        else:
+            store.set_baseline(run.run_id)
+            logger.info("Run %s approved as the new baseline.", run.run_id)
 
-    # ── 5. Check for drift ────────────────────────────────────────────
-    trend_data = store.get_accuracy_history(limit=30)
+    # ── 5. Check for drift (this model's runs only) ───────────────────
+    trend_data = store.get_accuracy_history(limit=30, model=run.model)
     drift_result = detect_drift(trend_data, DriftConfig())
 
     if drift_result.has_drift:
@@ -269,9 +295,14 @@ async def run_pipeline(args: argparse.Namespace) -> int:
     print(f"  Report:     {report_path}")
     print("=" * 60)
 
+    if failed:
+        print(f"  WARNING:    {len(failed)} case(s) failed — run incomplete")
     if args.ci and final_severity == RegressionSeverity.CRITICAL:
         logger.error("CI FAILURE: Critical regression detected. Blocking merge.")
         return 1
+    if args.ci and failed:
+        logger.error("CI FAILURE: %d case(s) failed; results are incomplete.", len(failed))
+        return 2
 
     return 0
 
