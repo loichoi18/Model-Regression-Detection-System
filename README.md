@@ -16,6 +16,48 @@ CI/CD pipeline that continuously evaluates LLM-powered features against a golden
 Sample reports: [v2 regression](docs/sample-reports/v2_regression.html) ·
 [v3 subtle regression](docs/sample-reports/v3_subtle.html)
 
+## Results (real model)
+
+Run on **6 Dec 2026** with **Google Gemini `gemini-3.5-flash-lite`** (free tier,
+paced at 12 requests/min), 100-case golden dataset, 0 failed cases.
+
+| Prompt | Accuracy | vs. v1 baseline | Avg latency |
+|---|---|---|---|
+| **v1** (baseline, 3 few-shot examples) | **88.0%** | — | 698 ms |
+| **v2** (weaker prompt, fewer examples) | **88.0%** | ±0.0%, 1 regression, 1 improvement → **OK** | 681 ms |
+
+**What the mock predicted vs. what the real model did**
+
+| | Mock provider | Gemini |
+|---|---|---|
+| v2 accuracy change | −6.0% (scripted) → **CRITICAL** | ±0.0% → **OK** |
+
+**Findings**
+
+- The prompt change that the mock "predicted" would cost 6 points had **no
+  aggregate effect** on a real model. A mock is useful to test the pipeline,
+  but it cannot tell you how a real model reacts to a prompt change.
+- Aggregate accuracy hid **two real behaviour changes**: `acc_013` regressed
+  (account → technical) and `edge_005` improved (billing → account). Both
+  flipped the same way in two independent runs, so they are a consistent
+  effect of the prompt, not sampling noise; they simply cancel out in the
+  average. This is why the pipeline reports per-case diffs, not just a score.
+
+**Caveats**
+
+- One model and 100 cases: a ±1–2 point change is within noise.
+- Summary relevance (~2.4/5) is a word-overlap heuristic against reference
+  summaries; Gemini paraphrases, so it scores low even for good summaries.
+- The drift thresholds (relevance ≥ 3.0, latency ≤ 500 ms) were calibrated
+  for the mock and flag every real-API run; they should be set per provider.
+
+Reproduce:
+```bash
+export GEMINI_API_KEY=...            # PowerShell: $env:GEMINI_API_KEY="..."
+python run_eval.py --prompt v1 --provider gemini
+python run_eval.py --prompt v2 --provider gemini
+```
+
 ## Architecture
 
 ```
