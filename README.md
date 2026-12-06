@@ -129,9 +129,15 @@ Notes:
   or `GEMINI_MODEL` (a `model:` in a prompt YAML is used only if it names a
   Gemini model). Model IDs change, so copy a current one from AI Studio if
   you get a "model not found" error.
-- The free tier allows only a few requests per minute. The provider
-  retries 429 responses with backoff and runs 2 calls in parallel by
-  default (`--max-concurrency`). 100 cases take a few minutes.
+- The free tier allows ~15 requests per minute per model. The provider
+  paces itself to **12 requests/minute** by default, so a 100-case run takes
+  about 8–9 minutes but doesn't hit the quota. With a paid key, raise it:
+  `--rpm 500` (or `GEMINI_RPM`). 429s that still happen are retried with
+  backoff.
+- If any case still fails (API error), the run is flagged **incomplete**:
+  the failed cases are listed, the run is never approved as a baseline,
+  and `--ci` exits with code 2.
+- Drift detection only looks at runs of the same model.
 - Baselines are kept **per model**: Gemini runs are never compared with
   mock runs.
 - On the free tier Google may use your prompts to improve its products -

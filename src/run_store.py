@@ -234,18 +234,24 @@ class RunStore:
 
         return [self._row_to_run(row, include_results=False) for row in rows]
 
-    def get_accuracy_history(self, limit: int = 30) -> list[dict]:
-        """Get accuracy trend data for the last N runs."""
+    def get_accuracy_history(self, limit: int = 30, model: str | None = None) -> list[dict]:
+        """Get accuracy trend data for the last N runs.
+
+        With `model`, only that model's runs count, so drift detection
+        never mixes mock runs with real-model runs.
+        """
         conn = self._get_conn()
+        where, params = ("WHERE model = ?", (model, limit)) if model else ("", (limit,))
         rows = conn.execute(
-            """
+            f"""
             SELECT run_id, prompt_version, timestamp,
                    overall_accuracy, avg_summary_relevance, avg_latency_ms
             FROM runs
+            {where}
             ORDER BY timestamp DESC
             LIMIT ?
             """,
-            (limit,),
+            params,
         ).fetchall()
 
         return [

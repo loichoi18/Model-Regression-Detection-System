@@ -129,3 +129,69 @@ def test_mock_and_gemini_baselines_are_separate(tmp_path) -> None:
     store.set_baseline(mock_run.run_id)
     assert store.get_baseline_run(model="gemini-3.5-flash-lite") is None
     assert store.get_baseline_run(model="mock").run_id == mock_run.run_id
+
+
+def test_pacer_spaces_requests() -> None:
+    import time as _time
+    from src.gemini_provider import RequestPacer
+
+    pacer = RequestPacer(rpm=600)  # one start every 0.1 s
+
+    async def go():
+        t0 = _time.monotonic()
+        await asyncio.gather(*(pacer.wait() for _ in range(5)))
+        return _time.monotonic() - t0
+
+    elapsed = asyncio.run(go())
+    assert 0.35 <= elapsed < 1.0  # 5 starts -> 4 gaps of 0.1 s
+
+
+def test_rpm_from_env_and_repr(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-123")
+    monkeypatch.setenv("GEMINI_RPM", "30")
+    provider = get_provider("gemini")
+    assert provider.requests_per_minute == 30
+    assert "rpm=30" in repr(provider) and "secret-123" not in repr(provider)
+    assert get_provider("gemini", rpm=500).requests_per_minute == 500
+
+
+class _FlakyProvider:
+    """Classifies correctly but fails one email, like a run that hit a 429."""
+
+    def __init__(self, fail_id_text: str):
+        from src.mock_llm import MockLLMProvider
+        self._inner = MockLLMProvider(seed=42)
+        self._fail = fail_id_text
+
+    async def classify(self, prompt_config, email_text):
+        if email_text == self._fail:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return await self._inner.classify(prompt_config, email_text)
+
+
+def test_incomplete_run_is_not_approved_and_fails_ci(tmp_path, monkeypatch) -> None:
+    import run_eval
+    from src.dataset_loader import load_dataset
+    from src.run_store import RunStore
+
+    monkeypatch.chdir(tmp_path)
+    first_email = load_dataset().cases[0].input_email
+    monkeypatch.setattr(run_eval, "get_provider", lambda name, **kw: _FlakyProvider(first_email))
+
+    db = tmp_path / "eval.db"
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--prompt", "v1", "--no-slack", "--ci", "--db", str(db)])
+    code = asyncio.run(run_eval.run_pipeline(run_eval.parse_args()))
+
+    assert code == 2
+    assert RunStore(db).get_baseline_run() is None
+
+
+def test_drift_history_is_per_model(tmp_path) -> None:
+    from src.models import EvalRun
+    from src.run_store import RunStore
+
+    store = RunStore(tmp_path / "eval.db")
+    store.save_run(EvalRun(prompt_version="v1", model="mock", dataset_version="v1", overall_accuracy=1.0))
+    store.save_run(EvalRun(prompt_version="v1", model="gemini-x", dataset_version="v1", overall_accuracy=0.86))
+    assert [h["accuracy"] for h in store.get_accuracy_history(model="gemini-x")] == [0.86]
+    assert len(store.get_accuracy_history()) == 2
