@@ -1,8 +1,8 @@
 # Pinned to the versions this pipeline is tested with (Python 3.11+).
 pydantic==2.14.4
-pyyaml==6.0.4
+pyyaml==6.0.5
 requests==2.34.2
 pandas==3.1.2
-streamlit==1.68.0
+streamlit==1.69.0
 deepeval==4.3.7
-google-genai==3.7.0
+google-genai==3.12.0
